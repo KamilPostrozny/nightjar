@@ -993,6 +993,27 @@ fn gamepad_override_parameter_is_capability_gated_and_validated() {
 }
 
 #[test]
+fn acked_ltr_parameter_is_omitted_when_disabled() {
+    let offering = ServerInfo::parse(
+        &RUBYLIGHT.replace("</root>", "<LtrAckVersion>1</LtrAckVersion></root>"),
+        47989,
+    )
+    .unwrap()
+    .capabilities;
+    assert!(offering.has(Feature::AckedLtr));
+
+    // Default requests rlLtrAck=1 when the host offers AckedLtr.
+    assert!(request().query(&offering, false).contains("&rlLtrAck=1"));
+
+    // Opting out (e.g. single-reference streams without RFI) omits rlLtrAck.
+    let no_ltr = LaunchRequest {
+        acked_ltr: false,
+        ..request()
+    };
+    assert!(!no_ltr.query(&offering, false).contains("rlLtrAck"));
+}
+
+#[test]
 fn a_refusal_has_a_reason_only_where_the_host_names_one_this_client_knows() {
     let answer = |verb: &str, extra: &str| {
         let reply = format!(
