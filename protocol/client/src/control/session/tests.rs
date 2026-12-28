@@ -590,3 +590,112 @@ fn out_of_order_ltr_frame_complete_queues_ack_without_regressing_last_good_frame
     assert_eq!((wrapped[0].0, wrapped[0].2), (channel::URGENT, 0x0350));
     assert_eq!(&wrapped[0].3[..4], &u32::MAX.to_le_bytes());
 }
+
+#[test]
+fn idr_request_interval_throttles_defers_and_cancels_on_newer_decoded_idr() {
+    let interval = Duration::from_millis(1500);
+    let mut s = session(SessionOptions {
+        idr_request_interval: interval,
+        ..Default::default()
+    });
+    let t0 = Instant::now();
+    s.start(t0);
+    s.poll(t0);
+    host_reads(&mut s);
+
+    // First IDR request goes out immediately.
+    s.frame_seen(10, t0);
+    s.request_idr_frame();
+    s.poll(t0);
+    assert_eq!(
+        host_reads(&mut s).iter().map(|m| m.2).collect::<Vec<_>>(),
+        [0x0302]
+    );
+
+    // Another request inside the 1500 ms window is deferred, not dropped, and does not send yet.
+    let t1 = t0 + Duration::from_millis(50);
+    s.frame_seen(11, t1);
+    s.request_idr_frame();
+    let wake = s.poll(t1).expect("a wakeup deadline");
+    assert!(wake <= t0 + interval);
+    assert!(
+        host_reads(&mut s).iter().all(|m| m.2 != 0x0302),
+        "must not send a second IDR inside the 1500 ms window"
+    );
+
+    // An older queued IDR (frame 10) cannot cancel the deferred request made at frame 11.
+    s.idr_decoded(10);
+    // Neither can an IDR with the same frame number as the failing frame.
+    s.idr_decoded(11);
+    let t_due = t0 + interval;
+    s.poll(t_due);
+    assert!(
+        host_reads(&mut s).iter().any(|m| m.2 == 0x0302),
+        "deferred IDR must fire once the 1500 ms window elapses"
+    );
+
+    // A strictly newer decoded IDR cancels a stale deferred request made before it...
+    let t2 = t_due + Duration::from_millis(30);
+    s.frame_seen(20, t2);
+    s.request_idr_frame();
+    s.poll(t2);
+    assert!(host_reads(&mut s).iter().all(|m| m.2 != 0x0302));
+    s.frame_seen(21, t2 + Duration::from_millis(10));
+    s.idr_decoded(21);
+    s.poll(t_due + interval);
+    assert!(
+        host_reads(&mut s).iter().all(|m| m.2 != 0x0302),
+        "a decoded recovery IDR must cancel the stale deferred request"
+    );
+
+    // ...but does NOT clear the cooldown window, so an immediate post-IDR failure (e.g. a huge
+    // keyframe causing BufferFull on the next frame) still waits for the full 1500 ms interval.
+    let t3 = t_due + interval + Duration::from_millis(50);
+    s.frame_seen(30, t3);
+    s.request_idr_frame();
+    s.poll(t3);
+    assert!(host_reads(&mut s).iter().any(|m| m.2 == 0x0302));
+
+    let t3_idr = t3 + Duration::from_millis(20);
+    s.frame_seen(31, t3_idr);
+    s.idr_decoded(31);
+    let t3_overflow = t3 + Duration::from_millis(30);
+    s.frame_seen(32, t3_overflow);
+    s.request_idr_frame();
+    s.poll(t3_overflow);
+    assert!(
+        host_reads(&mut s).iter().all(|m| m.2 != 0x0302),
+        "post-IDR failure must still respect the 1500 ms cooldown"
+    );
+    // When the next ping is past the IDR due time, poll returns the exact IDR due deadline.
+    let t_just_before = t3 + interval - Duration::from_millis(10);
+    s.poll(t_just_before);
+    host_reads(&mut s);
+    let exact_wake = s.poll(t_just_before).expect("idr due wakeup");
+    assert_eq!(exact_wake, t3 + interval);
+    s.poll(t3 + interval);
+    assert!(host_reads(&mut s).iter().any(|m| m.2 == 0x0302));
+}
+
+#[test]
+fn default_zero_idr_request_interval_stays_unthrottled() {
+    let mut s = session(SessionOptions::default());
+    let t0 = Instant::now();
+    s.start(t0);
+    s.poll(t0);
+    host_reads(&mut s);
+
+    s.request_idr_frame();
+    s.poll(t0);
+    assert_eq!(
+        host_reads(&mut s).iter().map(|m| m.2).collect::<Vec<_>>(),
+        [0x0302]
+    );
+
+    s.request_idr_frame();
+    s.poll(t0 + Duration::from_millis(10));
+    assert_eq!(
+        host_reads(&mut s).iter().map(|m| m.2).collect::<Vec<_>>(),
+        [0x0302]
+    );
+}

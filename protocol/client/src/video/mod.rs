@@ -312,6 +312,9 @@ pub use rubylight_protocol::fec_report::FecBlock;
 pub enum VideoSignal {
     /// `LiRequestIdrFrame`: drop pending invalidations and request a key frame.
     RequestIdr,
+    /// The decoder successfully decoded key frame `frame`: cancels any earlier deferred IDR
+    /// request while keeping the outbound IDR rate-limit window intact.
+    IdrDecoded { frame: u32 },
     /// `connectionDetectedFrameLoss`: invalidate these reference frames (RFI), or request a key
     /// frame when RFI is unavailable or the control stream's invalidation queue is full.
     InvalidateFrames { first: u32, last: u32 },

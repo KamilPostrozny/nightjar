@@ -408,6 +408,8 @@ pub struct VideoStart {
     pub next_socket: Arc<NextSocket>,
     /// The stream's frame rate, which paces a failing decoder's key frame requests.
     pub fps: i32,
+    /// Minimum interval between decoder-driven key frame requests ([`SessionConfig::idr_request_interval`]).
+    pub idr_request_interval: Duration,
     /// Optional interval for padded `RLKA` returns on the video UDP socket.
     pub uplink_keepawake: Option<Duration>,
 }
@@ -464,14 +466,15 @@ impl VideoStream {
         let direct_submit = start.direct_submit;
         let coalescing = start.receive_coalescing;
         let fps = start.fps;
+        let idr_request_interval = start.idr_request_interval;
         if !session.decode_priority {
             session.log("Decode priority is off for this stream (setting or switch)");
         }
         stream.receive = Some(std::thread::Builder::new().name("VideoRecv".into()).spawn(
             move || {
-                let direct = direct_guard
-                    .take()
-                    .map(|d| Direct::new(d, KeyFrameRequests::new(fps)));
+                let direct = direct_guard.take().map(|d| {
+                    Direct::new(d, KeyFrameRequests::with_min_window(fps, idr_request_interval))
+                });
                 receive_session.prioritize_receive_thread(direct_submit);
                 receive_thread(
                     socket,
@@ -486,7 +489,7 @@ impl VideoStream {
             },
         )?);
         if queued_guard.is_armed() {
-            let refresh = KeyFrameRequests::new(fps);
+            let refresh = KeyFrameRequests::with_min_window(fps, idr_request_interval);
             let decode_session = session.clone();
             stream.decode = Some(std::thread::Builder::new().name("VideoDec".into()).spawn(
                 move || {
@@ -1172,6 +1175,9 @@ fn decode_loop(
         }
         if decoded_idr {
             refresh.key_frame_decoded();
+            signals.push(VideoSignal::IdrDecoded {
+                frame: frame.number,
+            });
         }
         let request_idr = refresh.request(need_idr, now_us);
         // Asked after each frame: a decoder replaced mid-stream may not recover with RFI.

@@ -264,6 +264,19 @@ fn a_failing_decoder_asks_for_one_key_frame_per_window_and_a_decoded_one_clears_
     assert!(requests.request(true, || 140_002));
     // An unknown frame rate counts as 60 fps.
     assert_eq!(KeyFrameRequests::new(0).window_us, 166_666);
+    // A minimum window raises the floor without shrinking longer base windows.
+    assert_eq!(
+        KeyFrameRequests::with_min_window(120, Duration::from_millis(1500)).window_us,
+        1_500_000
+    );
+    assert_eq!(
+        KeyFrameRequests::with_min_window(120, Duration::ZERO).window_us,
+        133_333
+    );
+    assert_eq!(
+        KeyFrameRequests::with_min_window(1, Duration::from_millis(1500)).window_us,
+        4_100_000
+    );
 }
 
 /// A decoder that fails every frame but `ok`, logging its submissions.

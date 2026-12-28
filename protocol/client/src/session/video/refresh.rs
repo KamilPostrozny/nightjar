@@ -1,5 +1,7 @@
 //! Pacing of a failing decoder's key frame requests (`KeyFrameRequests`).
 
+use std::time::Duration;
+
 /// Paces the key frame requests of a decoder that keeps failing (Nightjar issue 77: a V4L2
 /// decoder that could not set up its buffers answered every frame, the requested key frames
 /// too, with [`DecodeStatus::NeedIdr`](super::DecodeStatus::NeedIdr), and the stream asked for
@@ -32,10 +34,18 @@ impl KeyFrameRequests {
     /// 120 fps and 167 ms at 60 fps, so a decoder failing on every frame makes at most 6 to 8
     /// requests a second instead of one per frame, and a request answered in time is never
     /// repeated. An unknown frame rate counts as 60 fps.
+    #[cfg(test)]
     pub(super) fn new(fps: i32) -> Self {
+        Self::with_min_window(fps, Duration::ZERO)
+    }
+
+    /// Like [`Self::new`], with a floor of `min_window` on the request pacing window.
+    pub(super) fn with_min_window(fps: i32, min_window: Duration) -> Self {
         let fps = if fps > 0 { fps as u64 } else { 60 };
+        let base_us = 100_000 + 4 * 1_000_000 / fps;
+        let min_us = u64::try_from(min_window.as_micros()).unwrap_or(u64::MAX);
         Self {
-            window_us: 100_000 + 4 * 1_000_000 / fps,
+            window_us: base_us.max(min_us),
             sent_us: None,
             deferred: false,
         }
