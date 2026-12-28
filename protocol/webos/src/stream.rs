@@ -300,6 +300,16 @@ fn launch_flow_options(intent: LaunchIntent, hdr: bool) -> LaunchFlowOptions {
     }
 }
 
+fn webos_video_capabilities() -> u32 {
+    CAPABILITY_DIRECT_SUBMIT
+        | CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC
+        | CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1
+}
+
+fn webos_audio_capabilities() -> u32 {
+    CAPABILITY_DIRECT_SUBMIT
+}
+
 enum ConnectError {
     Failed(String, StartFailure),
     /// Why it failed, and whether an automatic reconnect tries again.
@@ -1249,11 +1259,12 @@ fn connect(
         encryption_flags: ENCFLG_AUDIO,
         remote_input_aes_key: ri_key,
         remote_input_aes_iv: iv,
-        // HEVC and AV1 recover a lost frame with reference frame invalidation, not a key frame
-        // (as Aurora does on the same NDL decoder); H.264 keeps key frames, as on the desktop.
-        video_capabilities: CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC
-            | CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1,
-        audio_capabilities: 0,
+        // NDL's video and audio play calls push straight into non-blocking GStreamer appsrc
+        // queues, so submitting directly from the receive threads avoids the extra queue and
+        // wakeup hop per frame/packet and lets `receive_decode_priority` raise VideoRecv to the
+        // decode nice level (-8). HEVC and AV1 also recover with reference frame invalidation.
+        video_capabilities: webos_video_capabilities(),
+        audio_capabilities: webos_audio_capabilities(),
         ..Default::default()
     };
     let config = SessionConfig {
@@ -2072,5 +2083,15 @@ mod tests {
             .confirm_replace(false),
             ConfirmChoice::Confirmed
         );
+    }
+
+    #[test]
+    fn webos_capabilities_enable_direct_submit_and_rfi() {
+        let video = webos_video_capabilities();
+        assert_ne!(video & CAPABILITY_DIRECT_SUBMIT, 0);
+        assert_ne!(video & CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC, 0);
+        assert_ne!(video & CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1, 0);
+        assert_eq!(video & CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC, 0);
+        assert_ne!(webos_audio_capabilities() & CAPABILITY_DIRECT_SUBMIT, 0);
     }
 }
